@@ -43,7 +43,7 @@
 # shellcheck disable=SC3043  # local: supported by every /bin/sh this targets
 set -eu
 
-VERSION='2.2'
+VERSION='2.3'
 LORD_DATA="${LORD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lord}"
 LORD_CONFIG="${LORD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/lord}"
 LORD_STATE="${LORD_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/lord}"
@@ -294,7 +294,8 @@ json_get() {
 }
 
 # api_get <auth> <token> <curl args...>: fetch JSON. The token reaches curl
-# through its config on stdin, so it never shows in the process list.
+# through its config on stdin, so it never shows in the process list. On
+# failure curl says why on stderr.
 api_get() {
     local auth="$1" tok="$2"
     shift 2
@@ -306,22 +307,41 @@ api_get() {
                 basic)  printf 'user = ":%s"\n' "$tok" ;;
             esac
         fi
-    } | curl -fsSL --max-time 10 -H 'Accept: application/json' -K - "$@" 2>/dev/null
+    } | curl -fsSL --max-time 10 -H 'Accept: application/json' -K - "$@"
 }
 
-# Print "<provider> <host> <id>" for the hosted repo at URL $1, or nothing
-# when the host is unknown, the API is unreachable or the repo is private
-# and no token is set. Well-known hosts are built in; $LORD_CONFIG/hosts
-# adds self-hosted ones as "<host> <provider> [api-base]" lines.
+noid() { printf 'none %s\n' "$*"; }
+
+# fetch_id <field> <any> <auth> <token> <curl args...>: print the field of
+# the API's answer, as json_get finds it, or "none <reason>" with curl's own
+# error.
+fetch_id() {
+    local field="$1" any="$2" out id
+    shift 2
+    if ! out=$(api_get "$@" 2>&1); then
+        [ -n "$2" ] || out="$out; no token was set, which a private repo needs"
+        noid "$out"
+        return 0
+    fi
+    id=$(printf '%s\n' "$out" | json_get "$field" "$any") || id=
+    if [ -n "$id" ]; then printf '%s\n' "$id"; else noid "the API's answer has no $field"; fi
+}
+
+# Print "<provider> <host> <id>" for the hosted repo at URL $1, or
+# "none <reason>": the host is unknown, the API is unreachable or the repo is
+# private and no token is set. Well-known hosts are built in;
+# $LORD_CONFIG/hosts adds self-hosted ones as "<host> <provider> [api-base]"
+# lines.
 resolve_id() {
     local url="$1" k host path prov='' base='' h p b api field=id any='' auth=bearer tok='' id
     local org proj repo
 
     if [ -n "${LORD_ID_CMD:-}" ]; then
-        "$LORD_ID_CMD" "$url" 2>/dev/null || :
+        id=$("$LORD_ID_CMD" "$url" 2>/dev/null) || :
+        if [ -n "$id" ]; then printf '%s\n' "$id"; else noid "LORD_ID_CMD printed nothing"; fi
         return 0
     fi
-    command -v curl >/dev/null 2>&1 || return 0
+    command -v curl >/dev/null 2>&1 || { noid "curl is not installed"; return 0; }
 
     k=$(urlkey "$url")
     host=${k%%/*} path=${k#*/}
@@ -369,7 +389,7 @@ resolve_id() {
                           proj=${path#*/} proj=${proj%/*} ;;
                 */*/_git/*) org=${path%%/*} repo=${path##*/}
                             proj=${path#*/} proj=${proj%%/*} ;;
-                *) return 0 ;;
+                *) noid "cannot read org, project and repo from $path"; return 0 ;;
             esac
             host=dev.azure.com
             api="${base:-https://dev.azure.com}/$org/$proj/_apis/git/repositories/$repo?api-version=7.1"
@@ -377,24 +397,37 @@ resolve_id() {
         sourcehut)
             # the GraphQL API answers nobody without a token, public repos included
             tok=${SRHT_TOKEN:-}
-            [ -n "$tok" ] || return 0
+            [ -n "$tok" ] || { noid "SRHT_TOKEN is not set, and SourceHut answers nobody without one"; return 0; }
             path=${path#\~}
-            id=$(api_get bearer "$tok" -H 'Content-Type: application/json' \
+            id=$(fetch_id rid any bearer "$tok" -H 'Content-Type: application/json' \
                 --data "{\"query\":\"{ user(username: \\\"${path%%/*}\\\") { repository(name: \\\"${path#*/}\\\") { rid } } }\"}" \
-                "${base:-https://$host}/query" | json_get rid any) || id=
-            [ -z "$id" ] || printf '%s %s %s\n' "$prov" "$host" "$id"
-            return 0 ;;
-        *) return 0 ;;
+                "${base:-https://$host}/query") ;;
+        '') noid "no provider known for $host; add it to $LORD_CONFIG/hosts"; return 0 ;;
+        *) noid "unknown provider $prov for $host in $LORD_CONFIG/hosts"; return 0 ;;
     esac
-    id=$(api_get "$auth" "$tok" "$api" | json_get "$field" "$any") || id=
-    [ -z "$id" ] || printf '%s %s %s\n' "$prov" "$host" "$id"
+    [ "$prov" = sourcehut ] || id=$(fetch_id "$field" "$any" "$auth" "$tok" "$api")
+    case $id in
+        'none '*) printf '%s\n' "$id" ;;
+        *) printf '%s %s %s\n' "$prov" "$host" "$id" ;;
+    esac
 }
 
-# Look up this repo's id once per run; none when it cannot be had.
+# Look up this repo's id once per run and say what came back: the id, or a
+# warning with the reason there is none. The lookup is a network call that
+# may carry a token, and rename detection rests on its result, so it is
+# never silent. show_id prints the id itself and passes quiet.
 lookup_id() {
+    local r
     [ -z "$repo_id" ] || return 0
-    repo_id=$(resolve_id "$remote")
-    [ -n "$repo_id" ] || repo_id=none
+    r=$(resolve_id "$remote")
+    case $r in
+        'none '*)
+            repo_id=none
+            warn "no repo id for $remote: ${r#none }" ;;
+        *)
+            repo_id=$r
+            [ "${1:-}" = quiet ] || printf 'id %s\n' "$repo_id" ;;
+    esac
 }
 
 # The oldest root commit, so every clone of the same history agrees.
@@ -497,6 +530,7 @@ EOF
     [ "$n" = 1 ] || return 0
 
     printf 'move %s -> %s\n' "${hit#"$LORD_DATA/"}" "$key"
+    printf 'forward %s -> %s\n' "${hit#"$LORD_DATA/"}" "$key"
     if [ -n "$dry" ]; then
         # plan against the store where it still is
         store=$hit
@@ -536,7 +570,7 @@ relink() {
 
 show_id() {
     local f="$store/$META"
-    lookup_id
+    lookup_id quiet
     printf 'url   %s\nkey   %s\nroot  %s\nid    %s\n' "$remote" "$key" "$(root_commit)" "$repo_id"
     if [ -f "$f" ]; then
         printf 'store %s (recorded id %s)\n' "$store" "$(meta_get "$f" id)"

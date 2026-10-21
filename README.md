@@ -174,9 +174,12 @@ id github github.com 1283757050
 ```
 
 `root` is the repo's oldest root commit. `id` is the hosting provider's own
-repo id, which survives renames and transfers. lord looks it up once, when
-it writes the record, so hook runs stay offline. A failed lookup records
-`id none`; delete the file to retry.
+repo id, which survives renames and transfers. lord looks it up when it
+writes the record and when the store for the origin URL is missing, so hook
+runs stay offline. The lookup is a network call that may carry your token,
+so a run always says what came back: `id github github.com 1283757050`, or a
+warning with the reason there is none, eg curl's error. A failed lookup
+records `id none`; delete the file to retry.
 
 When the store for the origin URL is missing, lord looks for the store this
 repo used before:
@@ -193,13 +196,15 @@ So a rename is one remote change and one run:
 ```
 $ git remote set-url origin git@github.com:acme/app2.git
 $ lord
+id github github.com 1283757050
 move github.com/acme/app -> github.com/acme/app2
+forward github.com/acme/app -> github.com/acme/app2
 relink .lord
 relink .env
 ```
 
 A fresh clone under the new name finds the store by id alone. The move
-leaves a symlink at the old key, so clones still on the old URL, which the
+leaves a symlink at the old key, the `forward` line, so clones still on the old URL, which the
 host keeps redirecting, share the store. If a different repo later answers
 at the old URL, told apart by its root commit, lord drops that forward and
 gives it a store of its own. A store moved by hand works too: links that
@@ -231,7 +236,7 @@ github.example.com github https://github.example.com/api/v3
 ```
 
 Without curl, or for an unknown host, there is no id and only the link rule
-applies. `LORD_ID_CMD` replaces the lookup entirely: a command that gets the
+applies; the warning names the cause. `LORD_ID_CMD` replaces the lookup entirely: a command that gets the
 origin URL as `$1` and prints `<provider> <host> <id>`, or nothing.
 
 ## Checkouts

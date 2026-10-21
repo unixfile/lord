@@ -233,7 +233,8 @@ git init -q -b main "$R8"
 git -C "$R8" remote add origin git@github.com:acme/blank.git
 out=$(cd "$R8" && lord 2>&1); st=$?
 check "bootstrap exits 0" test "$st" = 0
-check "bootstrap prints init" test "$out" = "init .lord
+check "bootstrap prints init" test "$out" = "warn: no repo id for git@github.com:acme/blank.git: LORD_ID_CMD printed nothing
+init .lord
 init .git/lord"
 check "bootstrap .lord is symlink" test -L "$R8/.lord"
 check "bootstrap manifest in store" test -f "$T/store/github.com/acme/blank/.lord"
@@ -334,7 +335,8 @@ git init -q -b main "$R9"
 git -C "$R9" remote add origin git@github.com:acme/skel.git
 out=$(cd "$R9" && lord 2>&1); st=$?
 check "skel bootstrap exits 0" test "$st" = 0
-check "skel bootstrap prints source" test "$out" = "init .lord (from skel)
+check "skel bootstrap prints source" test "$out" = "warn: no repo id for git@github.com:acme/skel.git: LORD_ID_CMD printed nothing
+init .lord (from skel)
 init .git/lord"
 check "manifest copied from skel" cmp -s "$T/config/skel" "$T/store/github.com/acme/skel/.lord"
 check "skel entry excluded before existing" grep -qxF '/.env' "$R9/.git/info/exclude"
@@ -353,7 +355,8 @@ printf 'DB=x\n' > "$R10/.env"
 printf '.env\n' > "$R10/.lord"
 out=$(cd "$R10" && lord -n 2>&1); st=$?
 check "dry run exits 0" test "$st" = 0
-check "dry prints plan" test "$out" = "adopt .lord
+check "dry prints plan" test "$out" = "warn: no repo id for git@github.com:acme/dry.git: LORD_ID_CMD printed nothing
+adopt .lord
 adopt .env
 init .git/lord"
 check "dry leaves manifest real" test -f "$R10/.lord" -a ! -L "$R10/.lord"
@@ -370,7 +373,8 @@ git init -q -b main "$R11"
 git -C "$R11" remote add origin git@github.com:acme/dryinit.git
 printf 'S=1\n' > "$R11/.env"
 out=$(cd "$R11" && lord -n 2>&1)
-check "dry init plans skel adoption" test "$out" = "init .lord (from skel)
+check "dry init plans skel adoption" test "$out" = "warn: no repo id for git@github.com:acme/dryinit.git: LORD_ID_CMD printed nothing
+init .lord (from skel)
 adopt .env
 init .git/lord"
 check "dry init creates nothing" test ! -e "$R11/.lord" -a ! -d "$T/store/github.com/acme/dryinit"
@@ -397,7 +401,7 @@ check "eject strips exclude block" sh -c "! grep -q lord-managed '$R12/.git/info
 check "eject removes stub hooks" test ! -e "$R12/.git/hooks/pre-commit" -a ! -e "$R12/.git/hooks/post-merge"
 check "ejected files visible to git" sh -c "git -C '$R12' status --porcelain | grep -q .env"
 out=$(cd "$R12" && lord eject 2>&1); st=$?
-check "second eject silent+0" test "$st" = 0 -a -z "$out"
+check "second eject only warns, exits 0" test "$st" = 0 -a "$out" = "warn: no repo id for git@github.com:acme/ejectme.git: LORD_ID_CMD printed nothing"
 
 # eject preserves foreign hook content (repo5 has a husky-style pre-commit)
 (cd "$R5" && lord eject >/dev/null 2>&1)
@@ -442,11 +446,15 @@ printf 'git@github.com:acme/new.git github github.com 42\n' >> "$IDS"
 git -C "$R13" remote set-url origin git@github.com:acme/new.git
 out=$(cd "$R13" && lord -n 2>&1); st=$?
 check "dry rename exits 0" test "$st" = 0
-check "dry rename prints only the move" test "$out" = "move github.com/acme/old -> github.com/acme/new"
+check "dry rename prints the id, move and forward" test "$out" = "id github github.com 42
+move github.com/acme/old -> github.com/acme/new
+forward github.com/acme/old -> github.com/acme/new"
 check "dry rename moves nothing" test -d "$S/old" -a ! -L "$S/old" -a ! -e "$S/new"
 out=$(cd "$R13" && lord 2>&1); st=$?
 check "rename exits 0" test "$st" = 0
-check "rename prints move and relinks" test "$out" = "move github.com/acme/old -> github.com/acme/new
+check "rename prints move and relinks" test "$out" = "id github github.com 42
+move github.com/acme/old -> github.com/acme/new
+forward github.com/acme/old -> github.com/acme/new
 relink .lord
 relink .env
 relink .git/lord"
@@ -481,7 +489,9 @@ git clone -q "$R13" "$R15"
 git -C "$R15" remote set-url origin git@github.com:acme/newer.git
 out=$(cd "$R15" && lord 2>&1); st=$?
 check "fresh clone after rename exits 0" test "$st" = 0
-check "fresh clone moves by id and links" test "$out" = "move github.com/acme/new -> github.com/acme/newer
+check "fresh clone moves by id and links" test "$out" = "id github github.com 42
+move github.com/acme/new -> github.com/acme/newer
+forward github.com/acme/new -> github.com/acme/newer
 link .lord
 link .env
 link .git/lord"
@@ -516,7 +526,9 @@ check "offline store records id none" grep -qx 'id none' "$T/store/gitea.example
 git -C "$R17" remote set-url origin git@gitea.example:me/on.git
 out=$(cd "$R17" && lord 2>&1); st=$?
 check "offline rename exits 0" test "$st" = 0
-check "offline rename moves by link" test "$out" = "move gitea.example/me/off -> gitea.example/me/on
+check "offline rename moves by link" test "$out" = "warn: no repo id for git@gitea.example:me/on.git: LORD_ID_CMD printed nothing
+move gitea.example/me/off -> gitea.example/me/on
+forward gitea.example/me/off -> gitea.example/me/on
 relink .lord
 relink .env
 relink .git/lord"
@@ -527,7 +539,8 @@ git clone -q "$R17" "$R18"
 git -C "$R18" remote set-url origin git@gitea.example:me/elsewhere.git
 out=$(cd "$R18" && lord 2>&1); st=$?
 check "unprovable clone exits 0" test "$st" = 0
-case $out in "init .lord"*) ok "unprovable clone gets a new store";; *) bad "unprovable clone: $out";; esac
+case $out in "warn: no repo id for git@gitea.example:me/elsewhere.git: LORD_ID_CMD printed nothing
+init .lord"*) ok "unprovable clone gets a new store";; *) bad "unprovable clone: $out";; esac
 check "unprovable clone leaves the store" test -f "$T/store/gitea.example/me/on/.env"
 
 # recorded id, but the lookup fails now: no move, a warning
@@ -798,7 +811,8 @@ printf 'a\n' > "$N1/a" && git -C "$N1" add a && git -C "$N1" commit -qm one
 mkdir -p "$N1/.git/lord" && printf 'mine\n' > "$N1/.git/lord/keep"
 out=$(cd "$N1" && lord 2>&1); st=$?
 check "stash run exits 0" test "$st" = 0
-check "a real stash is adopted" test "$out" = "init .lord (from skel)
+check "a real stash is adopted" test "$out" = "warn: no repo id for git@github.com:acme/notes.git: LORD_ID_CMD printed nothing
+init .lord (from skel)
 adopt .git/lord"
 check "stash is a link into the store" test "$(readlink "$N1/.git/lord")" = "$NS/.lord-stash"
 check "adopted stash keeps its files" grep -qx mine "$NS/.lord-stash/keep"
@@ -980,6 +994,32 @@ check "ejected stash is a real dir" test -d "$N1/.git/lord" -a ! -L "$N1/.git/lo
 check "ejected stash keeps the bundle" test -f "$N1/.git/lord/notes.bundle"
 check "eject drops the pre-push hook" test ! -e "$N1/.git/hooks/pre-push"
 check "eject drops the post-rewrite hook" test ! -e "$N1/.git/hooks/post-rewrite"
+
+# --- a real lookup through curl: the run prints the id, or why there is none
+F="$T/fakecurl"
+mkdir -p "$F"
+cat > "$F/curl" <<'CURL'
+#!/bin/sh
+cat > /dev/null
+case $* in
+    *acme/found*) printf '{"id": 7, "name": "found"}\n' ;;
+    *) printf 'curl: (22) The requested URL returned error: 404\n' >&2; exit 22 ;;
+esac
+CURL
+chmod +x "$F/curl"
+L1="$T/lookup"
+git init -q -b main "$L1"
+git -C "$L1" remote add origin git@codeberg.org:acme/found.git
+out=$(cd "$L1" && LORD_ID_CMD='' GITEA_TOKEN='' FORGEJO_TOKEN='' PATH="$F:$PATH" lord -n 2>&1)
+case $out in "id forgejo codeberg.org 7"*) ok "lookup prints the id";; *) bad "lookup: $out";; esac
+git -C "$L1" remote set-url origin git@codeberg.org:acme/gone.git
+out=$(cd "$L1" && LORD_ID_CMD='' GITEA_TOKEN='' FORGEJO_TOKEN='' PATH="$F:$PATH" lord -n 2>&1)
+case $out in "warn: no repo id for git@codeberg.org:acme/gone.git: curl: (22) The requested URL returned error: 404; no token was set, which a private repo needs"*) ok "failed lookup prints curl's error";; *) bad "failed lookup: $out";; esac
+git -C "$L1" remote set-url origin git@nowhere.example:acme/x.git
+out=$(cd "$L1" && LORD_ID_CMD='' PATH="$F:$PATH" lord -n 2>&1)
+case $out in "warn: no repo id for git@nowhere.example:acme/x.git: no provider known for nowhere.example"*) ok "unknown host says so";; *) bad "unknown host: $out";; esac
+out=$(cd "$L1" && LORD_ID_CMD='' PATH="$F:$PATH" lord id 2>/dev/null)
+case $out in "url "*) ok "id leaves the lookup line to its own output";; *) bad "id: $out";; esac
 
 printf '\n%d ok, %d failed\n' "$pass" "$failn"
 if [ "$failn" = 0 ]; then
