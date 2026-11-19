@@ -21,14 +21,17 @@
 # The only destructive operations are the adoption rename and that move.
 # Every real run records its checkout in a registry under the state dir, so
 # lord list can show the checkouts on this machine and lord all can converge
-# every one of them.
+# every one of them. With a moved hook in the config dir, the first run at a
+# new path records a move from the dead path of the same store, and lord heal
+# runs the hook on it, so tools that key state by path can follow.
 # With nothing to do it prints nothing and exits 0.
 #
 # Environment:
 #   LORD_DIR         store root; default $XDG_DATA_HOME/lord
-#   LORD_CONFIG      config dir holding skel and hosts; default $XDG_CONFIG_HOME/lord
-#   LORD_STATE       state dir holding the checkout registry; default
-#                    $XDG_STATE_HOME/lord
+#   LORD_CONFIG      config dir holding skel, hosts and moved; default
+#                    $XDG_CONFIG_HOME/lord
+#   LORD_STATE       state dir holding the checkout registry and the recorded
+#                    moves; default $XDG_STATE_HOME/lord
 #   LORD_ID_CMD      command that prints "<provider> <host> <id>" for the URL
 #                    in $1, replacing the built-in API lookups
 #   LORD_HOOK        set by lord's hooks: notes trouble warns instead of
@@ -43,7 +46,7 @@
 # shellcheck disable=SC3043  # local: supported by every /bin/sh this targets
 set -eu
 
-VERSION='2.3'
+VERSION='2.4'
 LORD_DATA="${LORD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lord}"
 LORD_CONFIG="${LORD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/lord}"
 LORD_STATE="${LORD_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/lord}"
@@ -58,6 +61,7 @@ MERGEREF='refs/notes/lord-stash'
 HOOKS='pre-commit post-checkout post-merge post-rewrite pre-push'
 # what lord's hooks run; LORD_HOOK turns notes trouble into warnings
 HOOKRUN='LORD_HOOK=1 lord'
+TAB=$(printf '\t')
 
 self=$0
 rc=0
@@ -75,6 +79,7 @@ usage: lord [-n] [dir]
        lord all [-n]
        lord list
        lord prune [-n]
+       lord heal [-n]
        lord eject [-n] [dir]
        lord id [dir]
        lord -h | -V
@@ -99,6 +104,8 @@ commands:
          time is an age and $HOME shows as ~, otherwise the rows keep
          registry order and the fields are tab separated, the time in ISO
   prune  drop the registry paths that are no longer lord checkouts
+  heal   run $LORD_CONFIG/moved <old> <new> for each recorded move, and drop
+         the moves it succeeds on
   eject  move every managed file and the stash back, remove the exclude
          and hook blocks, and delete the repo's store dir if emptied
   id     print the origin URL, store key, root commit and the provider's
@@ -117,7 +124,8 @@ store:  $LORD_DIR, default $XDG_DATA_HOME/lord (~/.local/share/lord),
         found again by the repo id, so renames and transfers carry over.
 config: $LORD_CONFIG, default $XDG_CONFIG_HOME/lord (~/.config/lord)
 state:  $LORD_STATE, default $XDG_STATE_HOME/lord (~/.local/state/lord),
-        holds the registry of checkouts on this machine
+        holds the registry of checkouts on this machine and the recorded
+        moves
 EOF
 }
 
@@ -580,10 +588,11 @@ show_id() {
     exit 0
 }
 
-# Edit the registry of checkouts: "add <path>" puts the path first with the
-# current UTC time, "del <path>" removes it. One "<time> <path>" line per
-# checkout, newest first, the path last so it may hold spaces. The registry is
-# a convenience, so callers ignore failure and a run never depends on it.
+# Edit the registry of checkouts: "add <path> <key>" puts the path first with
+# the current UTC time and its store key, "del <path>" removes it. One
+# "<time>\t<key>\t<path>" line per checkout, newest first, the path last so it
+# may hold spaces. The registry is a convenience, so callers ignore failure
+# and a run never depends on it.
 registry_edit() {
     local f="$LORD_STATE/checkouts" tmp now=''
     [ "$1" = add ] || [ -f "$f" ] || return 0
@@ -591,10 +600,119 @@ registry_edit() {
     tmp=$(mktemp "$LORD_STATE/checkouts.XXXXXX") || return 1
     [ "$1" != add ] || now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     {
-        [ "$1" != add ] || printf '%s %s\n' "$now" "$2"
-        [ ! -f "$f" ] || P=$2 awk '{ l = $0; sub(/^[^ ]+ /, "") } $0 != ENVIRON["P"] { print l }' "$f"
+        [ "$1" != add ] || printf '%s\t%s\t%s\n' "$now" "$3" "$2"
+        [ ! -f "$f" ] || P=$2 awk '{
+            l = $0
+            if (substr($0, 21, 1) == "\t") sub(/^[^\t]*\t[^\t]*\t/, ""); else sub(/^[^ ]+ /, "")
+        } $0 != ENVIRON["P"] { print l }' "$f"
     } > "$tmp" || { rm -f "$tmp"; return 1; }
     mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+# reg_parse <line>: split a registry line into $t, $k and $p. A line written
+# by lord 2.3 or older has no key: "<time> <path>".
+reg_parse() {
+    case $1 in
+        ????-??-??T??:??:??Z"$TAB"*)
+            t=${1%%"$TAB"*} k=${1#*"$TAB"} p=${k#*"$TAB"} k=${k%%"$TAB"*} ;;
+        *)  t=${1%% *} k='' p=${1#* } ;;
+    esac
+}
+
+# phys_store <key>: the physical dir of the store for key, through any
+# forward a move left there, or nothing when there is none.
+phys_store() {
+    (cd -P -- "$LORD_DATA/$1" 2>/dev/null && pwd -P) || :
+}
+
+# Edit the recorded moves: "add <old> <new>" appends one, "del <old> <new>"
+# removes it. One "<time>\t<old>\t<new>" line per move, oldest first. Like
+# the registry, callers ignore failure.
+moves_edit() {
+    local f="$LORD_STATE/moves" tmp
+    [ "$1" = add ] || [ -f "$f" ] || return 0
+    mkdir -p "$LORD_STATE" || return 1
+    tmp=$(mktemp "$LORD_STATE/moves.XXXXXX") || return 1
+    {
+        [ ! -f "$f" ] || A=$2 B=$3 awk -F '\t' '!($2 == ENVIRON["A"] && $3 == ENVIRON["B"])' "$f"
+        [ "$1" != add ] || printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$3"
+    } > "$tmp" || { rm -f "$tmp"; return 1; }
+    if [ -s "$tmp" ]; then
+        mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    else
+        rm -f "$tmp" "$f"
+    fi
+}
+
+# A checkout's first run at a path the registry lacks may be a moved one: a
+# registered checkout of the same store, by key or through a forward, whose
+# path is gone or holds another repo now. Each such path becomes a move to
+# this one in $LORD_STATE/moves and leaves the registry. Only with an
+# executable $LORD_CONFIG/moved, since nothing but lord heal reads the moves.
+# A record that cannot be written leaves the registry alone, so the next run
+# finds the move again.
+detect_moves() {
+    local f="$LORD_STATE/checkouts" line t k p us url olds=''
+    [ -x "$LORD_CONFIG/moved" ] && [ -f "$f" ] || return 0
+    while IFS= read -r line; do
+        reg_parse "$line"
+        [ "$p" != "$proj" ] || return 0
+    done < "$f"
+    us=$(phys_store "$key")
+    while IFS= read -r line; do
+        reg_parse "$line"
+        if [ -z "$k" ] || ! ours "$k"; then
+            continue
+        fi
+        if live "$p"; then
+            url=$(git -C "$p" remote get-url origin 2>/dev/null) || url=
+            if [ -n "$url" ] && ours "$(urlkey "$url")"; then
+                continue
+            fi
+        fi
+        olds="$olds$p
+"
+    done < "$f"
+    [ -n "$olds" ] || return 0
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printf 'moved %s -> %s\n' "$p" "$proj"
+        if [ -z "$dry" ] && moves_edit add "$p" "$proj" 2>/dev/null; then
+            registry_edit del "$p" 2>/dev/null || :
+        fi
+    done <<EOF
+$olds
+EOF
+    [ -n "$dry" ] || printf 'hint: lord heal runs %s on it\n' "$LORD_CONFIG/moved" >&2
+}
+
+# ours <key>: the store for key is this repo's, by name or through a forward.
+# Reads $us from detect_moves.
+ours() {
+    [ "$1" = "$key" ] && return 0
+    [ -n "$us" ] && [ "$(phys_store "$1")" = "$us" ]
+}
+
+# heal: run $LORD_CONFIG/moved <old> <new> for each recorded move, oldest
+# first. A move the hook succeeds on is dropped; one it fails on stays for
+# the next heal. The loop reads the moves as they were at the start, while
+# each drop rewrites them.
+heal_moves() {
+    local f="$LORD_STATE/moves" h="$LORD_CONFIG/moved" a b st
+    [ -s "$f" ] || return 0
+    [ -x "$h" ] || error 2 "no executable $h to heal the moves in $f with"
+    while IFS=$TAB read -r _ a b; do
+        [ -n "$b" ] || continue
+        printf 'heal %s -> %s\n' "$a" "$b"
+        [ -z "$dry" ] || continue
+        st=0
+        "$h" "$a" "$b" </dev/null || st=$?
+        if [ "$st" != 0 ]; then
+            fail 5 "$h exited $st on $a -> $b: the move stays for the next heal"
+        elif ! moves_edit del "$a" "$b"; then
+            fail 5 "healed $a -> $b but cannot drop it from $f"
+        fi
+    done < "$f"
 }
 
 # live <path>: the root of a git work tree that lord manages. A path that was
@@ -643,12 +761,13 @@ age_of() {
 # last run in ISO, path. The state comes from a dry run in a child process,
 # which can fail without ending this one. Drift is anything the dry run would
 # do, and every action prints on stdout. Warnings go to stderr and do not
-# count.
+# count. A clean checkout that a recorded move points to is heal.
 list_rows() {
-    local f="$LORD_STATE/checkouts" line t p st out state
+    local f="$LORD_STATE/checkouts" line t k p st out state pend=''
     [ -f "$f" ] || return 0
+    [ ! -f "$LORD_STATE/moves" ] || pend=$(awk -F '\t' '{ print $3 }' "$LORD_STATE/moves")
     while IFS= read -r line; do
-        t=${line%% *} p=${line#* }
+        reg_parse "$line"
         if live "$p"; then
             st=0
             out=$(sh "$self" -n "$p" 2>/dev/null </dev/null) || st=$?
@@ -657,7 +776,14 @@ list_rows() {
             elif [ -n "$out" ]; then
                 state=drift
             else
-                state=ok
+                case "
+$pend
+" in
+                    *"
+$p
+"*) state=heal ;;
+                    *) state=ok ;;
+                esac
             fi
         else
             state=dead
@@ -697,10 +823,10 @@ list_checkouts() {
 # A checkout with nothing to report stays silent. A path that is no longer a
 # lord checkout is skipped and stays in the registry until prune drops it.
 converge_all() {
-    local f="$LORD_STATE/checkouts" line p st out
+    local f="$LORD_STATE/checkouts" line t k p st out
     [ -f "$f" ] || return 0
     while IFS= read -r line; do
-        p=${line#* }
+        reg_parse "$line"
         if ! live "$p"; then
             printf 'skip %s\n' "$p"
             continue
@@ -716,10 +842,10 @@ converge_all() {
 # prune: drop every registered path that is no longer a lord checkout. The
 # loop reads the registry as it was at the start, while each drop rewrites it.
 prune_registry() {
-    local f="$LORD_STATE/checkouts" line p
+    local f="$LORD_STATE/checkouts" line t k p
     [ -f "$f" ] || return 0
     while IFS= read -r line; do
-        p=${line#* }
+        reg_parse "$line"
         if live "$p"; then
             continue
         fi
@@ -1217,7 +1343,7 @@ main() {
     local proj gitdir remote key store entries excl entry opt verb=converge flags a dd='' h
 
     case ${1-} in
-        all|list|prune|eject|id) verb=$1; shift ;;
+        all|list|prune|heal|eject|id) verb=$1; shift ;;
     esac
     case $verb in
         list|id) flags=:hV ;;
@@ -1248,11 +1374,11 @@ main() {
     shift $((OPTIND - 1))
 
     case $verb in
-        all|list|prune)
+        all|list|prune|heal)
             [ $# = 0 ] || error 22 "lord $verb takes no directory: $1" ;;
         converge)
             case ${1-} in
-                all|list|prune|eject|id)
+                all|list|prune|heal|eject|id)
                     [ -n "$dd" ] || error 22 "$1 is a command and goes first; for a directory of that name write ./$1" ;;
             esac ;;
     esac
@@ -1261,6 +1387,7 @@ main() {
         list)  list_checkouts; exit "$rc" ;;
         all)   converge_all; exit "$rc" ;;
         prune) prune_registry; exit "$rc" ;;
+        heal)  heal_moves; exit "$rc" ;;
         eject) eject=1 ;;
         id)    ident=1 ;;
     esac
@@ -1282,7 +1409,8 @@ hint: declare one now, it need not exist yet: git remote add origin git@github.c
     [ -z "$ident" ] || show_id
     relocate
     [ -z "$eject" ] || eject_repo
-    [ -n "$dry" ] || registry_edit add "$proj" 2>/dev/null || :
+    detect_moves
+    [ -n "$dry" ] || registry_edit add "$proj" "$key" 2>/dev/null || :
 
     converge_manifest
     read_entries "$mfile"

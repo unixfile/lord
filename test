@@ -606,9 +606,12 @@ check "eject with record exits 0" test "$st" = 0
 check "eject removes store and record" test ! -e "$S/gone"
 
 # --- registry, -l and -a -------------------------------------------------
-# reg_has <state dir> <path>: the registry lists the path
+# reg_has <state dir> <path>: the registry lists the path, in a line with a
+# key or in one from lord 2.3 or older
 reg_has() {
-    awk -v p="$2" '{ sub(/^[^ ]+ /, "") } $0 == p { f = 1 } END { exit !f }' "$1/checkouts"
+    awk -v p="$2" '{
+        if (substr($0, 21, 1) == "\t") sub(/^[^\t]*\t[^\t]*\t/, ""); else sub(/^[^ ]+ /, "")
+    } $0 == p { f = 1 } END { exit !f }' "$1/checkouts"
 }
 
 # a real run registers, a dry run does not
@@ -621,7 +624,7 @@ printf 'R=1\n' > "$R30/.env"
 check "dry run does not register" test ! -f "$T/state/checkouts" -o -z "$(grep -F "$R30" "$T/state/checkouts")"
 (cd "$R30" && lord >/dev/null 2>&1)
 check "real run registers" reg_has "$T/state" "$R30"
-check "registry line is time then path" grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z $R30\$" "$T/state/checkouts"
+check "registry line is time, key, path" grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	github.com/acme/reg	$R30\$" "$T/state/checkouts"
 (cd "$R30" && lord >/dev/null 2>&1)
 check "rerun keeps one entry" test "$(grep -cF "$R30" "$T/state/checkouts")" = 1
 
@@ -706,6 +709,7 @@ refuse() { # refuse <desc> <message substring> <lord args...>
 refuse "list with a dir" "takes no directory" list "$R32"
 refuse "all with a dir" "takes no directory" all "$R32"
 refuse "prune with a dir" "takes no directory" prune "$R32"
+refuse "heal with a dir" "takes no directory" heal "$R32"
 refuse "list with -n" "takes no -n" list -n
 refuse "id with -n" "takes no -n" id -n
 refuse "command after its flag" "goes first" -n all
@@ -801,6 +805,94 @@ out=$(LORD_STATE="$T/state-none" lord all 2>&1); st=$?
 check "all without a registry exits 0 silent" test "$st" = 0 -a -z "$out"
 out=$(LORD_STATE="$T/state-none" lord list 2>&1); st=$?
 check "list without a registry exits 0 silent" test "$st" = 0 -a -z "$out"
+
+# --- moves and heal -----------------------------------------------------
+S4="$T/state4" C4="$T/config4"
+mkdir -p "$C4"
+mv_lord() { LORD_STATE="$S4" LORD_CONFIG="$C4" lord "$@"; }
+M1="$T/move1" M2="$T/move2" M3="$T/move3" M4="$T/move4"
+git init -q -b main "$M1"
+git -C "$M1" remote add origin git@github.com:acme/mover.git
+printf 'M=1\n' > "$M1/.env" && printf '.env\n' > "$M1/.lord"
+(cd "$M1" && mv_lord >/dev/null 2>&1)
+
+# without a moved hook nothing is recorded
+mv "$M1" "$M2"
+out=$(cd "$M2" && mv_lord 2>&1)
+check "no hook: a moved checkout runs silent" test -z "$out"
+check "no hook: no moves recorded" test ! -e "$S4/moves"
+check "no hook: the old path stays registered" reg_has "$S4" "$M1"
+
+cat > "$C4/moved" <<EOF
+#!/bin/sh
+printf '%s|%s\n' "\$1" "\$2" >> "$T/healed"
+[ ! -f "$T/healfail" ]
+EOF
+chmod +x "$C4/moved"
+mv "$M2" "$M3"
+out=$(cd "$M3" && mv_lord -n 2>&1)
+check "dry run reports each dead path as a move" test "$out" = "moved $M2 -> $M3
+moved $M1 -> $M3"
+check "dry run records no move" test ! -e "$S4/moves"
+out=$(cd "$M3" && mv_lord 2>/dev/null)
+check "a run reports the moves" test "$out" = "moved $M2 -> $M3
+moved $M1 -> $M3"
+out=$(cd "$M3" && mv_lord 2>&1 >/dev/null)
+case $out in '') ok "the move is reported once";; *) bad "second run: $out";; esac
+check "moves recorded oldest first" test "$(cut -f 2,3 "$S4/moves")" = "$M2	$M3
+$M1	$M3"
+check "moved paths leave the registry" test -z "$(grep -F "$M1" "$S4/checkouts")"
+check "the new path is registered" reg_has "$S4" "$M3"
+check "list shows heal" test "$(LORD_STATE="$S4" lord list | awk -F '\t' -v p="$M3" '$3 == p { print $1 }')" = heal
+
+# a second live checkout of the store is no move
+git init -q -b main "$M4"
+git -C "$M4" remote add origin git@github.com:acme/mover.git
+out=$(cd "$M4" && mv_lord 2>&1)
+check "a second checkout links, never moves" test "$out" = "link .lord
+link .env
+link .git/lord"
+check "a second checkout records no move" test "$(wc -l < "$S4/moves")" = 2
+
+out=$(mv_lord heal -n 2>&1); st=$?
+check "heal -n exits 0" test "$st" = 0
+check "heal -n prints the moves" test "$out" = "heal $M2 -> $M3
+heal $M1 -> $M3"
+check "heal -n runs no hook" test ! -e "$T/healed"
+
+: > "$T/healfail"
+out=$(mv_lord heal 2>&1); st=$?
+check "a failing hook exits 5" test "$st" = 5
+case $out in *"E5: $C4/moved exited 1 on $M2 -> $M3: the move stays"*) ok "a failing hook says so";; *) bad "failing hook: $out";; esac
+check "a failing hook keeps the moves" test "$(wc -l < "$S4/moves")" = 2
+rm "$T/healfail" "$T/healed"
+out=$(mv_lord heal 2>&1); st=$?
+check "heal exits 0" test "$st" = 0
+check "heal runs the hook with old and new" test "$(cat "$T/healed")" = "$M2|$M3
+$M1|$M3"
+check "heal drops healed moves" test ! -e "$S4/moves"
+check "list shows ok after heal" test "$(LORD_STATE="$S4" lord list | awk -F '\t' -v p="$M3" '$3 == p { print $1 }')" = ok
+out=$(mv_lord heal 2>&1); st=$?
+check "heal with nothing recorded is silent" test "$st" = 0 -a -z "$out"
+
+# a move and a rename at once: the old key reaches the store by its forward
+M5="$T/move5" M6="$T/move6"
+printf 'git@github.com:acme/ren.git github github.com 9905\ngit@github.com:acme/ren2.git github github.com 9905\n' >> "$IDS"
+git init -q -b main "$M5"
+git -C "$M5" remote add origin git@github.com:acme/ren.git
+printf '.env\n' > "$M5/.lord"
+(cd "$M5" && mv_lord >/dev/null 2>&1)
+mv "$M5" "$M6"
+git -C "$M6" remote set-url origin git@github.com:acme/ren2.git
+out=$(cd "$M6" && mv_lord 2>/dev/null)
+case $out in *"forward github.com/acme/ren -> github.com/acme/ren2"*"moved $M5 -> $M6"*) ok "a renamed and moved checkout is a move";; *) bad "rename and move: $out";; esac
+mv_lord heal >/dev/null 2>&1
+rm -f "$T/healed"
+
+printf '2020-01-01T00:00:00Z\t/x\t/y\n' > "$S4/moves"
+out=$(LORD_STATE="$S4" LORD_CONFIG="$T/config-none" lord heal 2>&1); st=$?
+check "heal without a hook exits 2" test "$st" = 2
+check "heal without a hook keeps the moves" test -s "$S4/moves"
 
 # --- stash and notes ----------------------------------------------------
 NS="$T/store/github.com/acme/notes"

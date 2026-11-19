@@ -59,6 +59,7 @@ usage: lord [-n] [dir]
        lord all [-n]
        lord list
        lord prune [-n]
+       lord heal [-n]
        lord eject [-n] [dir]
        lord id [dir]
        lord -h | -V
@@ -69,6 +70,7 @@ With no command lord converges one repo. The commands:
 - `all`: converge every checkout in the registry, see Checkouts
 - `list`: list the registry, see Checkouts
 - `prune`: drop registry paths that are no longer lord checkouts
+- `heal`: run the moved hook on each recorded move, see [Moves](#moves)
 - `eject`: move every managed file and the stash back, remove the exclude
   and hook blocks, and delete the repo's store dir if emptied
 - `id`: print the origin URL, store key, root commit and the provider's
@@ -242,7 +244,7 @@ origin URL as `$1` and prints `<provider> <host> <id>`, or nothing.
 ## Checkouts
 
 Every real run records its checkout in a registry, one line per work tree:
-the UTC time of the last run, then the path. A linked git worktree counts as
+the UTC time of the last run, the store key, then the path. A linked git worktree counts as
 its own checkout. `-n` and `id` record nothing and `eject` removes the entry.
 The registry lives in `$LORD_STATE`, never in the store, because paths
 belong to one machine.
@@ -271,6 +273,8 @@ The state column reads:
 - `drift`: a dry run would change something
 - `error`: a dry run fails, eg on a conflict
 - `dead`: the path is gone, or no longer a lord checkout
+- `heal`: as `ok`, with a recorded move to this path that `lord heal` has
+  yet to run, see [Moves](#moves)
 
 `list` only reads. `lord all` runs lord in every live checkout and prints
 the path followed by the output of each one that had something to say. A
@@ -284,6 +288,61 @@ a `drop <path>` line for each. `prune -n` only prints them.
 
 The registry is a convenience. If it cannot be written, the run goes on
 without it and prints nothing.
+
+### Moves
+
+Some tools keep state for a repo keyed by its absolute path: an editor's
+workspace state, a shell's allow list, Claude Code's transcripts and memory.
+Move or reclone the checkout elsewhere and that state stays behind. lord
+cannot carry it, since it knows none of those tools. It can tell you when a
+checkout moved and hand both paths to a script that does.
+
+The script is `$LORD_CONFIG/moved`, called as `moved <old> <new>`. Without
+it lord tracks no moves at all.
+
+With it, a checkout's first run at a path the registry lacks looks for the
+paths it came from. Those are the registered checkouts of the same store
+whose path is gone or holds another repo now. The store counts as the same
+when the key matches or when the old key forwards to it after a rename.
+Each such path becomes a move:
+
+```
+$ mv ~/src/app ~/work/app
+$ cd ~/work/app && lord
+moved /home/t/src/app -> /home/t/work/app
+hint: lord heal runs /home/t/.config/lord/moved on it
+```
+
+The move goes to `$LORD_STATE/moves` and the old path leaves the registry.
+A delete and a fresh clone elsewhere count as a move too, which is what
+path-keyed state needs. A second live checkout is no move. A run from a hook
+records moves like any other run.
+
+Detection never runs the script. It may touch anything, and lord's hooks
+run inside commits, so it waits for `lord heal`. heal runs it once per move,
+oldest first, and drops each move it exits 0 on. A move the script fails on
+stays for the next heal, and the run exits with E5. `heal -n` prints the
+moves and runs nothing. `lord list` shows a checkout with a move left to
+heal as `heal`.
+
+An example script for Claude Code, whose dir under `~/.claude/projects` is
+the path with each character other than a letter or digit turned into `-`.
+It renames the old dir when the new one is missing and leaves a merge to
+you, so heal keeps the move until then:
+
+```sh
+#!/bin/sh
+set -eu
+slug() { printf '%s' "$1" | tr -c 'A-Za-z0-9' -; }
+old=$HOME/.claude/projects/$(slug "$1")
+new=$HOME/.claude/projects/$(slug "$2")
+[ -d "$old" ] || exit 0
+[ ! -e "$new" ] || { printf 'E17: both %s and %s exist: merge by hand\n' "$old" "$new" >&2; exit 17; }
+mv "$old" "$new"
+```
+
+A git worktree that is removed and another added elsewhere also reads as a
+move, from the old worktree to the new one.
 
 ## Manifest rules
 
@@ -306,7 +365,8 @@ Errors print as `E<code>: message` with errno-flavored codes:
 | code | meaning |
 |------|---------|
 | 1    | listed path is tracked in git |
-| 2    | no origin remote, or store file missing |
+| 2    | no origin remote, store file missing, or moves to heal and no moved hook |
+| 5    | the moved hook failed on a move |
 | 16   | notes bundle locked by another run |
 | 17   | worktree and store conflict, notes that diverged from the stash, or several stores with this repo's id |
 | 21   | manifest is not a regular file |
@@ -324,7 +384,9 @@ Errors print as `E<code>: message` with errno-flavored codes:
 
 `$LORD_CONFIG/skel` seeds the manifest for repos that have none.
 `$LORD_CONFIG/hosts` names the provider of self-hosted instances.
+`$LORD_CONFIG/moved` heals a moved checkout, see [Moves](#moves).
 `$LORD_STATE/checkouts` is the registry.
+`$LORD_STATE/moves` holds the moves left to heal.
 
 ## Install
 
@@ -342,9 +404,9 @@ curl for id lookups.
 make check
 ```
 
-Runs the end-to-end suite: 317 checks across adoption, fresh clones,
-conflicts, hooks, eject, dry runs, renames, store moves, the registry, the
-stash and notes. Id lookups run offline through `LORD_ID_CMD`.
+Runs the end-to-end suite: 385 checks across adoption, fresh clones,
+conflicts, hooks, eject, dry runs, renames, store moves, the registry,
+checkout moves and heal, the stash and notes. Id lookups run offline through `LORD_ID_CMD`.
 
 ## License
 
