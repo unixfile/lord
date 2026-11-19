@@ -205,6 +205,17 @@ relink .lord
 relink .env
 ```
 
+lord never moves the checkout itself, since its hooks run inside git
+commands. When the checkout's path ends in the old key, as in a tree laid
+out by host, owner and repo, the run names the move on stderr:
+
+```
+hint: the path ends in the old key; to follow the rename: mv /src/github.com/acme/app /src/github.com/acme/app2
+```
+
+The hint is left out when the new path is taken. After the `mv`, a moved
+hook carries path-keyed state along, see [Moves](#moves).
+
 A fresh clone under the new name finds the store by id alone. The move
 leaves a symlink at the old key, the `forward` line, so clones still on the old URL, which the
 host keeps redirecting, share the store. If a different repo later answers
@@ -404,7 +415,7 @@ curl for id lookups.
 make check
 ```
 
-Runs the end-to-end suite: 385 checks across adoption, fresh clones,
+Runs the end-to-end suite: 395 checks across adoption, fresh clones,
 conflicts, hooks, eject, dry runs, renames, store moves, the registry,
 checkout moves and heal, the stash and notes. Id lookups run offline through `LORD_ID_CMD`.
 

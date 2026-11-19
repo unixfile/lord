@@ -500,6 +500,40 @@ out=$(cd "$R13" && lord 2>&1); st=$?
 check "earlier clone follows the chain" test "$st" = 0 -a -z "$out"
 check "earlier clone still reads the file" grep -q S=1 "$R13/.env"
 
+# --- a path laid out by key: the rename names the mv, and lord never moves it
+P="$T/src/github.com/acme"
+mkdir -p "$P"
+git init -q -b main "$P/ren-a"
+git -C "$P/ren-a" remote add origin git@github.com:acme/ren-a.git
+printf 'x\n' > "$P/ren-a/f" && git -C "$P/ren-a" add f && git -C "$P/ren-a" commit -qm c
+printf 'S=1\n' > "$P/ren-a/.env"
+printf '.env\n' > "$P/ren-a/.lord"
+printf 'git@github.com:acme/ren-a.git github github.com 4242\n' >> "$IDS"
+(cd "$P/ren-a" && lord >/dev/null 2>&1)
+printf 'git@github.com:acme/ren-b.git github github.com 4242\n' >> "$IDS"
+git -C "$P/ren-a" remote set-url origin git@github.com:acme/ren-b.git
+hint="hint: the path ends in the old key; to follow the rename: mv $P/ren-a $P/ren-b"
+out=$(cd "$P/ren-a" && lord -n 2>&1); st=$?
+check "dry rename of a keyed path exits 0" test "$st" = 0
+case $out in *"forward github.com/acme/ren-a -> github.com/acme/ren-b
+$hint"*) ok "dry rename names the mv";; *) bad "dry rename hint: $out";; esac
+out=$(cd "$P/ren-a" && lord 2>&1); st=$?
+check "rename of a keyed path exits 0" test "$st" = 0
+case $out in *"$hint"*) ok "rename names the mv";; *) bad "rename hint: $out";; esac
+check "rename leaves the checkout where it is" test -d "$P/ren-a/.git" -a ! -e "$P/ren-b"
+mv "$P/ren-a" "$P/ren-b"
+out=$(cd "$P/ren-b" && lord 2>&1); st=$?
+check "after the mv, silent+0" test "$st" = 0 -a -z "$out"
+check "after the mv, the file reads" grep -q S=1 "$P/ren-b/.env"
+# the new path taken: no hint
+mkdir "$P/ren-c"
+printf 'git@github.com:acme/ren-c.git github github.com 4242\n' >> "$IDS"
+git -C "$P/ren-b" remote set-url origin git@github.com:acme/ren-c.git
+out=$(cd "$P/ren-b" && lord 2>&1); st=$?
+check "rename onto a taken path exits 0" test "$st" = 0
+case $out in *"move github.com/acme/ren-b -> github.com/acme/ren-c"*) ok "rename onto a taken path moves the store";; *) bad "taken path: $out";; esac
+case $out in *hint:*) bad "taken path still hints: $out";; *) ok "taken path: no hint";; esac
+
 # --- a fork or copy: other id, same history -> never takes the store -----
 R16="$T/repo16"
 git clone -q "$R13" "$R16"

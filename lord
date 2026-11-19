@@ -46,7 +46,7 @@
 # shellcheck disable=SC3043  # local: supported by every /bin/sh this targets
 set -eu
 
-VERSION='2.4'
+VERSION='2.5'
 LORD_DATA="${LORD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lord}"
 LORD_CONFIG="${LORD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/lord}"
 LORD_STATE="${LORD_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/lord}"
@@ -539,6 +539,7 @@ EOF
 
     printf 'move %s -> %s\n' "${hit#"$LORD_DATA/"}" "$key"
     printf 'forward %s -> %s\n' "${hit#"$LORD_DATA/"}" "$key"
+    hint_path "${hit#"$LORD_DATA/"}"
     if [ -n "$dry" ]; then
         # plan against the store where it still is
         store=$hit
@@ -547,6 +548,19 @@ EOF
     mkdir -p "${store%/*}"
     mv "$hit" "$store"
     ln -s "$store" "$hit"
+}
+
+# hint_path <old key>: a checkout whose path ends in the old key, as in a
+# tree laid out by host/owner/repo, likely wants to follow the rename. lord
+# only names the mv, since it runs inside git hooks, where moving the work
+# tree would pull it from under the running git. No hint when the new path
+# is taken.
+hint_path() {
+    local to
+    case $proj in */"$1") ;; *) return 0 ;; esac
+    to=${proj%"$1"}$key
+    [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
+    printf 'hint: the path ends in the old key; to follow the rename: mv %s %s\n' "$proj" "$to" >&2
 }
 
 # same_entry <a> <b>: both paths name one store entry, eg through a forward.
