@@ -72,7 +72,7 @@ check "second run exits 0" test "$st" = 0
 
 # an unchanged hook or exclude is left alone, so lord still runs where
 # they can't be written, such as a sandbox that protects .git/hooks
-ro="$R1/.git/hooks/pre-commit $R1/.git/hooks/post-checkout $R1/.git/hooks/post-merge $R1/.git/info/exclude"
+ro="$R1/.git/hooks/pre-commit $R1/.git/hooks/post-checkout $R1/.git/hooks/post-merge $R1/.git/info/exclude $R1/.git/hooks $R1/.git/info"
 # shellcheck disable=SC2086
 chmod a-w $ro
 out=$(cd "$R1" && lord 2>&1); st=$?
