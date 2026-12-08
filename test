@@ -234,8 +234,7 @@ git -C "$R8" remote add origin git@github.com:acme/blank.git
 out=$(cd "$R8" && lord 2>&1); st=$?
 check "bootstrap exits 0" test "$st" = 0
 check "bootstrap prints init" test "$out" = "warn: no repo id for git@github.com:acme/blank.git: LORD_ID_CMD printed nothing
-init .lord
-init .git/lord"
+init .lord"
 check "bootstrap .lord is symlink" test -L "$R8/.lord"
 check "bootstrap manifest in store" test -f "$T/store/github.com/acme/blank/.lord"
 check "bootstrap exclude has /.lord" grep -qxF '/.lord' "$R8/.git/info/exclude"
@@ -336,8 +335,7 @@ git -C "$R9" remote add origin git@github.com:acme/skel.git
 out=$(cd "$R9" && lord 2>&1); st=$?
 check "skel bootstrap exits 0" test "$st" = 0
 check "skel bootstrap prints source" test "$out" = "warn: no repo id for git@github.com:acme/skel.git: LORD_ID_CMD printed nothing
-init .lord (from skel)
-init .git/lord"
+init .lord (from skel)"
 check "manifest copied from skel" cmp -s "$T/config/skel" "$T/store/github.com/acme/skel/.lord"
 check "skel entry excluded before existing" grep -qxF '/.env' "$R9/.git/info/exclude"
 check "nonexistent skel entry not linked" test ! -e "$R9/.env" -a ! -L "$R9/.env"
@@ -357,8 +355,7 @@ out=$(cd "$R10" && lord -n 2>&1); st=$?
 check "dry run exits 0" test "$st" = 0
 check "dry prints plan" test "$out" = "warn: no repo id for git@github.com:acme/dry.git: LORD_ID_CMD printed nothing
 adopt .lord
-adopt .env
-init .git/lord"
+adopt .env"
 check "dry leaves manifest real" test -f "$R10/.lord" -a ! -L "$R10/.lord"
 check "dry leaves file real" test -f "$R10/.env" -a ! -L "$R10/.env"
 check "dry creates no store" test ! -d "$T/store/github.com/acme/dry"
@@ -375,8 +372,7 @@ printf 'S=1\n' > "$R11/.env"
 out=$(cd "$R11" && lord -n 2>&1)
 check "dry init plans skel adoption" test "$out" = "warn: no repo id for git@github.com:acme/dryinit.git: LORD_ID_CMD printed nothing
 init .lord (from skel)
-adopt .env
-init .git/lord"
+adopt .env"
 check "dry init creates nothing" test ! -e "$R11/.lord" -a ! -d "$T/store/github.com/acme/dryinit"
 
 # --- eject ----------------------------------------------------------------
@@ -456,8 +452,7 @@ check "rename prints move and relinks" test "$out" = "id github github.com 42
 move github.com/acme/old -> github.com/acme/new
 forward github.com/acme/old -> github.com/acme/new
 relink .lord
-relink .env
-relink .git/lord"
+relink .env"
 check "store moved to new key" test -f "$S/new/.env" -a ! -L "$S/new"
 check "old key forwards to new" test "$(readlink "$S/old")" = "$S/new"
 check "links point at new key" test "$(readlink "$R13/.env")" = "$S/new/.env"
@@ -474,8 +469,7 @@ git -C "$R14" remote set-url origin git@github.com:acme/old.git
 out=$(cd "$R14" && lord 2>&1); st=$?
 check "old-URL clone exits 0" test "$st" = 0
 check "old-URL clone links, never moves" test "$out" = "link .lord
-link .env
-link .git/lord"
+link .env"
 check "old-URL clone reads the file" grep -q S=1 "$R14/.env"
 check "store stays at new key" test -d "$S/new" -a ! -L "$S/new" -a -L "$S/old"
 check "old-URL clone leaves the record alone" grep -qx 'url git@github.com:acme/new.git' "$S/new/.lord-id"
@@ -493,8 +487,7 @@ check "fresh clone moves by id and links" test "$out" = "id github github.com 42
 move github.com/acme/new -> github.com/acme/newer
 forward github.com/acme/new -> github.com/acme/newer
 link .lord
-link .env
-link .git/lord"
+link .env"
 check "fresh clone reads the file" grep -q S=1 "$R15/.env"
 out=$(cd "$R13" && lord 2>&1); st=$?
 check "earlier clone follows the chain" test "$st" = 0 -a -z "$out"
@@ -564,8 +557,7 @@ check "offline rename moves by link" test "$out" = "warn: no repo id for git@git
 move gitea.example/me/off -> gitea.example/me/on
 forward gitea.example/me/off -> gitea.example/me/on
 relink .lord
-relink .env
-relink .git/lord"
+relink .env"
 check "offline rename reads the file" grep -q T=1 "$R17/.env"
 # a fresh clone with no id and no link has nothing to go on
 R18="$T/repo18"
@@ -604,8 +596,7 @@ git -C "$R17" remote set-url origin git@gitea.example:me/hand.git
 out=$(cd "$R17" && lord 2>&1); st=$?
 check "manual move exits 0" test "$st" = 0
 check "manual move relinks" test "$out" = "relink .lord
-relink .env
-relink .git/lord"
+relink .env"
 check "manual move reads the file" grep -q T=1 "$R17/.env"
 
 # --- a new repo under a forwarded name gets its own store ----------------
@@ -884,8 +875,7 @@ git init -q -b main "$M4"
 git -C "$M4" remote add origin git@github.com:acme/mover.git
 out=$(cd "$M4" && mv_lord 2>&1)
 check "a second checkout links, never moves" test "$out" = "link .lord
-link .env
-link .git/lord"
+link .env"
 check "a second checkout records no move" test "$(wc -l < "$S4/moves")" = 2
 
 out=$(mv_lord heal -n 2>&1); st=$?
@@ -940,7 +930,7 @@ check "stash run exits 0" test "$st" = 0
 check "a real stash is adopted" test "$out" = "warn: no repo id for git@github.com:acme/notes.git: LORD_ID_CMD printed nothing
 init .lord (from skel)
 adopt .git/lord"
-check "stash is a link into the store" test "$(readlink "$N1/.git/lord")" = "$NS/.lord-stash"
+check "an adopted stash leaves nothing in the git dir" test ! -e "$N1/.git/lord" -a ! -L "$N1/.git/lord"
 check "adopted stash keeps its files" grep -qx mine "$NS/.lord-stash/keep"
 check "pre-push guard installed" grep -qF 'refs/notes/*)' "$N1/.git/hooks/pre-push"
 check "post-rewrite hook installed" grep -qxF 'LORD_HOOK=1 lord' "$N1/.git/hooks/post-rewrite"
@@ -977,7 +967,6 @@ git -C "$N2" remote set-url origin git@github.com:acme/notes.git
 out=$(cd "$N2" && lord 2>&1); st=$?
 check "clone with notes exits 0" test "$st" = 0
 check "clone links the stash and loads notes" test "$out" = "link .lord
-link .git/lord
 load refs/notes/commits"
 check "clone reads the note" test "$(git -C "$N2" notes show HEAD 2>/dev/null)" = "first note"
 
@@ -1076,12 +1065,12 @@ load refs/notes/extra"
 
 # a stash in conflict leaves the notes alone
 git -C "$N2" notes --ref=extra add -f -m 'extra two' 2>/dev/null
-mv "$N2/.git/lord" "$T/stash.aside" && : > "$N2/.git/lord"
+: > "$N2/.git/lord"
 out=$(cd "$N2" && lord 2>&1); st=$?
 check "stash conflict exits 17" test "$st" = 17
 case $out in *"is not a directory"*) ok "stash conflict named";; *) bad "stash conflict: $out";; esac
 case $out in *bundle*|*save*) bad "stash conflict touched the notes: $out";; *) ok "stash conflict skips the notes";; esac
-rm "$N2/.git/lord" && mv "$T/stash.aside" "$N2/.git/lord"
+rm "$N2/.git/lord"
 
 # a held lock fails the run and leaves the bundle as it is
 mkdir "$NS/.lord-stash/notes.lock"
@@ -1094,6 +1083,17 @@ rmdir "$NS/.lord-stash/notes.lock"
 out=$(cd "$N2" && lord 2>&1)
 check "freed lock lets the save through" test "$out" = "save refs/notes/extra"
 check "saves leave no lock or temp file" test -z "$(find "$NS/.lord-stash" -name 'notes.*' ! -name notes.bundle)"
+
+# a link an older lord made into the store is removed; the sandbox of
+# Claude Code renames such links, so lord no longer keeps one
+ln -s "$NS/.lord-stash" "$N2/.git/lord"
+out=$(cd "$N2" && lord 2>&1); st=$?
+check "an old stash link exits 0" test "$st" = 0
+check "an old stash link is removed" test "$out" = "unlink .git/lord"
+check "no link is left in the git dir" test ! -e "$N2/.git/lord" -a ! -L "$N2/.git/lord"
+check "the stash stays in the store" test -f "$NS/.lord-stash/notes.bundle"
+out=$(cd "$N2" && lord 2>&1)
+check "a second run makes no link" test -z "$out" -a ! -L "$N2/.git/lord"
 
 N3="$T/notes3"
 git clone -q "$N1" "$N3"

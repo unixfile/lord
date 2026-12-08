@@ -13,9 +13,9 @@
 # commit and the hosting provider's repo id. When the store for the origin
 # URL is missing, lord finds the one that belongs to this repo by that id
 # and moves it, so a renamed or transferred repo keeps its files.
-# Each store also holds .lord-stash, a private directory linked into the git
-# dir as lord. Git neither tracks nor pushes it. lord keeps the repo's git
-# notes there as a bundle: a run saves notes that are newer here and loads
+# Each store also holds .lord-stash, a private directory for the repo, kept
+# only in the store. Git neither tracks nor pushes it. lord keeps the repo's
+# git notes there as a bundle: a run saves notes that are newer here and loads
 # notes that are newer in the stash, so a fresh clone gets them back, and a
 # pre-push hook refuses to push them.
 # The only destructive operations are the adoption rename and that move.
@@ -46,7 +46,7 @@
 # shellcheck disable=SC3043  # local: supported by every /bin/sh this targets
 set -eu
 
-VERSION='2.5'
+VERSION='2.6'
 LORD_DATA="${LORD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lord}"
 LORD_CONFIG="${LORD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/lord}"
 LORD_STATE="${LORD_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/lord}"
@@ -91,8 +91,8 @@ listed files into the store, links store entries into fresh clones, moves
 files back when their line is removed, keeps .git/info/exclude and hooks
 in sync, and refuses on conflicts. A repo without a manifest gets one
 initialized and linked, seeded from $LORD_CONFIG/skel if that file exists.
-.git/lord is a private stash in the store, never tracked or pushed. lord
-keeps the repo's git notes there and refuses to push them.
+The store keeps a private stash for each repo, never tracked or pushed.
+lord keeps the repo's git notes there and refuses to push them.
 With nothing to do it prints nothing and exits 0.
 
 commands:
@@ -1104,10 +1104,13 @@ stash_name() {
     esac
 }
 
-# Converge the stash: $gitdir/lord is a link to the store's .lord-stash,
-# which lord creates when missing. A real directory there is adopted, as a
-# listed file would be. Sets $stashdir to where the stash is now, which a dry
-# run leaves in the git dir. Fails on a conflict, so the notes stay put.
+# Converge the stash: it lives in the store as .lord-stash, and lord reads
+# it there. Nothing links it into the git dir, since Claude Code's sandbox
+# renames every symlink in .git that points outside the repo before each
+# command it runs there. A link that an older lord made there is removed. A
+# real directory there is adopted, as a listed file would be. Sets
+# $stashdir to where the stash is now, which a dry run leaves in the git
+# dir. Fails on a conflict, so the notes stay put.
 converge_stash() {
     local w="$gitdir/$GITSTASH" s="$store/$STASH" name target
     name=$(stash_name)
@@ -1115,42 +1118,29 @@ converge_stash() {
 
     if [ -L "$w" ]; then
         target=$(readlink "$w")
-        if [ "$target" = "$s" ]; then
-            [ ! -d "$s" ] || return 0
-            printf 'init %s\n' "$name"
-            [ -n "$dry" ] || mkdir -p "$s"
-        elif stale "$target" "$s"; then
-            printf 'relink %s\n' "$name"
-            [ -n "$dry" ] || { rm "$w"; ln -s "$s" "$w"; }
+        if [ "$target" = "$s" ] || stale "$target" "$s"; then
+            printf 'unlink %s\n' "$name"
+            [ -n "$dry" ] || rm "$w"
         else
-            fail 17 "conflict: $name is a symlink to $target, expected $s"
+            fail 17 "conflict: $name is a symlink to $target, expected none"
             return 1
         fi
-        return 0
-    fi
-    if [ -e "$w" ] && [ ! -d "$w" ]; then
+    elif [ -e "$w" ] && [ ! -d "$w" ]; then
         fail 17 "conflict: $name is not a directory"
         return 1
-    fi
-    if [ -d "$w" ] && [ -e "$s" ]; then
+    elif [ -d "$w" ] && [ -e "$s" ]; then
         fail 17 "conflict: $name in both git dir and store: resolve manually"
         return 1
-    fi
-    if [ -d "$w" ]; then
+    elif [ -d "$w" ]; then
         printf 'adopt %s\n' "$name"
         if [ -n "$dry" ]; then
             stashdir=$w
         else
-            mkdir -p "$store"; mv "$w" "$s"; ln -s "$s" "$w"
+            mkdir -p "$store"; mv "$w" "$s"
         fi
         return 0
     fi
-    if [ -d "$s" ]; then
-        printf 'link %s\n' "$name"
-    else
-        printf 'init %s\n' "$name"
-    fi
-    [ -n "$dry" ] || { mkdir -p "$s"; ln -s "$s" "$w"; }
+    [ -n "$dry" ] || mkdir -p "$s"
 }
 
 # notes_fail <code> <message>: notes trouble fails a run, but in a hook run

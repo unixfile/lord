@@ -35,8 +35,8 @@ Running `lord` with no arguments converges the repo to that manifest:
   that rerun lord, so a staged secret blocks the commit and a checkout that
   materializes a listed file is surfaced immediately. A hook that is not a
   shell script gets no lord block and a warning
-- links a private stash into the git dir and keeps the repo's git notes
-  there, see [Stash and notes](#stash-and-notes)
+- keeps a private stash for the repo in the store, with the repo's git
+  notes, see [Stash and notes](#stash-and-notes)
 - refuses on conflicts instead of guessing
 
 The manifest itself is managed the same way: it lives in the store and
@@ -113,11 +113,13 @@ A renamed repo keeps its store, see [Renames and transfers](#renames-and-transfe
 
 ## Stash and notes
 
-`.git/lord` is a private directory for the repo, kept in the store as
-`.lord-stash` and linked into the git dir. Git neither tracks nor pushes
-anything there, and it outlives the checkout like any listed file. In a
-linked worktree it sits in the common git dir. A real directory found at
-`.git/lord` is adopted.
+The stash is a private directory for the repo, kept in the store as
+`.lord-stash`. Git neither tracks nor pushes anything there, and it outlives
+the checkout like any listed file. Nothing links it into the git dir:
+Claude Code's sandbox renames every symlink in `.git` that points outside
+the repo, before each command it runs there. A link that lord 2.5 or older
+made at `.git/lord` is removed, and a real directory found there is
+adopted. `eject` moves the stash back to `.git/lord` as a real directory.
 
 lord keeps the repo's git notes in the stash as `notes.bundle`, every ref
 under `refs/notes/`. Each run compares them ref by ref:
