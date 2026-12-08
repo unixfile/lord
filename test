@@ -261,6 +261,33 @@ check "lord block appended to hook" grep -qxF 'LORD_HOOK=1 lord' "$R5/.git/hooks
 n=$(grep -cxF 'LORD_HOOK=1 lord' "$R5/.git/hooks/pre-commit")
 check "hook block not duplicated" test "$n" = 1
 
+# a hook from lord 2.1 or older runs plain "lord". The commit it runs in
+# survives lord replacing it, and the hook keeps its mode: a rewrite in
+# place made dash run a fragment of the new text
+ROLD="$T/repo-oldhook"
+git init -q -b main "$ROLD"
+git -C "$ROLD" remote add origin git@github.com:acme/oldhook.git
+(cd "$ROLD" && lord >/dev/null 2>&1)
+printf '#!/bin/sh\n# lord-managed begin\nlord\n# lord-managed end\n' > "$ROLD/.git/hooks/pre-commit"
+printf 'a\n' > "$ROLD/a.txt"
+git -C "$ROLD" add a.txt
+out=$(git -C "$ROLD" commit -q -m first 2>&1); st=$?
+check "commit through an old hook exits 0" test "$st" = 0
+case $out in *"not found"*) bad "old hook ran a fragment: $out";; *) ok "old hook ran no fragment";; esac
+check "old hook replaced" grep -qxF 'LORD_HOOK=1 lord' "$ROLD/.git/hooks/pre-commit"
+check "replaced hook stays executable" test -x "$ROLD/.git/hooks/pre-commit"
+check "replacing a hook leaves no temp file" test -z "$(find "$ROLD/.git/hooks" -name 'pre-commit.*' ! -name '*.sample')"
+
+# a hook that is a symlink is written through, not replaced by a file
+mkdir -p "$T/shared-hooks"
+mv "$ROLD/.git/hooks/post-merge" "$T/shared-hooks/post-merge"
+ln -s "$T/shared-hooks/post-merge" "$ROLD/.git/hooks/post-merge"
+printf '#!/bin/sh\necho shared\n# lord-managed begin\nlord\n# lord-managed end\n' > "$T/shared-hooks/post-merge"
+(cd "$ROLD" && lord >/dev/null 2>&1)
+check "a symlinked hook stays a symlink" test -L "$ROLD/.git/hooks/post-merge"
+check "a symlinked hook gets the new block" grep -qxF 'LORD_HOOK=1 lord' "$T/shared-hooks/post-merge"
+check "a symlinked hook keeps its own lines" grep -qxF 'echo shared' "$T/shared-hooks/post-merge"
+
 # post-checkout materializing a listed file -> conflict surfaced
 R6="$T/repo6"
 git init -q -b main "$R6"

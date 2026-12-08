@@ -46,7 +46,7 @@
 # shellcheck disable=SC3043  # local: supported by every /bin/sh this targets
 set -eu
 
-VERSION='2.6'
+VERSION='2.7'
 LORD_DATA="${LORD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lord}"
 LORD_CONFIG="${LORD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/lord}"
 LORD_STATE="${LORD_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/lord}"
@@ -133,12 +133,33 @@ error() { local code="$1"; shift; printf 'E%d: %s\n' "$code" "$*" >&2; exit "$co
 fail()  { local code="$1"; shift; printf 'E%d: %s\n' "$code" "$*" >&2; [ "$rc" != 0 ] || rc=$code; }
 warn()  { printf 'warn: %s\n' "$*" >&2; }
 
+# realpath_of <file>: the file a symlink points to, or the file itself.
+realpath_of() {
+    if [ -L "$1" ]; then readlink -f -- "$1"; else printf '%s\n' "$1"; fi
+}
+
+# put_file <new> <file>: move new over file in one rename, keeping file's
+# mode, unless the two are equal. new must sit in file's directory. A
+# rewrite in place broke a hook that was running lord: when lord 2.2 changed
+# the hook's block from "lord" to "LORD_HOOK=1 lord", dash went on reading
+# the rewritten file and ran a fragment of it. After a rename the running
+# hook keeps reading the old file.
+put_file() {
+    if cmp -s "$1" "$2"; then
+        rm -f "$1"
+        return 0
+    fi
+    [ ! -e "$2" ] || chmod --reference="$2" "$1"
+    mv -f "$1" "$2"
+}
+
 # fence <file> [top]: replace the lord-managed fenced block in the file with
 # stdin. The block goes at the end, or with top first after any #! line.
 # The file is only written when that changes it.
 fence() {
-    local dst="$1" top="${2-}" tmp blk
-    tmp=$(mktemp)
+    local dst top="${2-}" tmp blk
+    dst=$(realpath_of "$1")
+    tmp=$(mktemp "$dst.XXXXXX")
     blk=$(printf '%s begin\n' "$MARKER"; cat; printf '%s end' "$MARKER")
     if [ -f "$dst" ]; then
         B=$blk awk -v m="$MARKER" -v top="$top" '
@@ -151,22 +172,21 @@ fence() {
     else
         printf '%s\n' "$blk" > "$tmp"
     fi
-    cmp -s "$tmp" "$dst" || cat "$tmp" > "$dst"
-    rm -f "$tmp"
+    put_file "$tmp" "$dst"
 }
 
 # Remove the lord-managed fenced block from $1.
 defence() {
-    local dst="$1" tmp
-    [ -f "$dst" ] || return 0
-    tmp=$(mktemp)
+    local dst tmp
+    [ -f "$1" ] || return 0
+    dst=$(realpath_of "$1")
+    tmp=$(mktemp "$dst.XXXXXX")
     awk -v m="$MARKER" '
         $0 == m " begin" { skip = 1 }
         skip { if ($0 == m " end") skip = 0; next }
         { print }
     ' "$dst" > "$tmp"
-    cmp -s "$tmp" "$dst" || cat "$tmp" > "$dst"
-    rm -f "$tmp"
+    put_file "$tmp" "$dst"
 }
 
 # sh_hook <file>: the hook is missing or a shell script, so a block of sh
